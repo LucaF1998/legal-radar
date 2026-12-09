@@ -1,0 +1,34 @@
+name: Mail fonti ufficiali per il Compliance Radar
+
+on:
+  schedule:
+    - cron: "0 5 * * *"   # ogni giorno alle 5:00 UTC (6:00 in Italia d'inverno)
+  workflow_dispatch:
+    inputs:
+      hours_back:
+        description: "Ore da coprire (26 = un giorno; 240 = 10 giorni per recuperare un periodo)"
+        required: false
+        default: "26"
+
+jobs:
+  invia:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Installazione librerie
+        run: pip install psycopg2-binary
+
+      - name: Invio della mail
+        env:
+          DB_URL: ${{ secrets.DB_URL }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+          HOURS_BACK: ${{ github.event.inputs.hours_back || '26' }}
+        run: python mail_fonti_ufficiali.py
