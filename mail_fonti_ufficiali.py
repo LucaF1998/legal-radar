@@ -188,7 +188,13 @@ def invia(oggetto: str, corpo: str) -> None:
     porta_scelta = int(os.getenv("SMTP_PORT") or "0")
     destinatario = os.environ["MAIL_TO"].strip()
 
+    # Diagnosi senza rivelare la password: una password per le app Gmail è fatta
+    # di 16 lettere minuscole.
     logging.info("Mittente: ...@%s, server %s", utente.split("@")[-1], host)
+    logging.info("Password: %s caratteri, %s",
+                 len(password),
+                 "solo lettere minuscole" if password.isalpha() and password.islower()
+                 else "contiene caratteri diversi da lettere minuscole")
 
     msg = EmailMessage()
     msg["Subject"] = oggetto
@@ -197,9 +203,11 @@ def invia(oggetto: str, corpo: str) -> None:
     msg.set_content(corpo)
 
     # Se la porta non è indicata prova 465 (SSL) e, se il server chiude, 587 (STARTTLS).
+    # Per ogni porta prova prima il metodo di accesso standard e poi AUTH LOGIN.
     porte = [porta_scelta] if porta_scelta else [465, 587]
+    tentativi = [(p, m) for p in porte for m in ("standard", "LOGIN")]
     ultimo_errore = None
-    for porta in porte:
+    for porta, metodo in tentativi:
         fase = "connessione"
         try:
             contesto = ssl.create_default_context()
@@ -214,12 +222,18 @@ def invia(oggetto: str, corpo: str) -> None:
                     s.starttls(context=contesto)
                     s.ehlo()
             with s:
+                logging.info("Porta %s: metodi di accesso offerti dal server: %s",
+                             porta, s.esmtp_features.get("auth", "nessuno"))
                 if password:
-                    fase = "accesso"
-                    s.login(utente, password)
+                    fase = f"accesso ({metodo})"
+                    if metodo == "LOGIN":
+                        s.user, s.password = utente, password
+                        s.auth("LOGIN", s.auth_login, initial_response_ok=False)
+                    else:
+                        s.login(utente, password)
                 fase = "invio"
                 s.send_message(msg, from_addr=utente, to_addrs=[destinatario])
-            logging.info("Invio riuscito su %s:%s", host, porta)
+            logging.info("Invio riuscito su %s:%s (%s)", host, porta, metodo)
             return
         except smtplib.SMTPAuthenticationError as e:
             raise RuntimeError(
@@ -228,6 +242,10 @@ def invia(oggetto: str, corpo: str) -> None:
         except Exception as e:  # noqa: BLE001
             ultimo_errore = e
             logging.warning("Porta %s, fase '%s': %s: %s", porta, fase, type(e).__name__, e)
+            try:
+                s.close()
+            except Exception:  # noqa: BLE001
+                pass
     raise RuntimeError(f"invio non riuscito su tutte le porte ({ultimo_errore})")
 
 
