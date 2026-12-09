@@ -181,31 +181,54 @@ def componi(fonti, articoli, adesso, ore):
 
 
 def invia(oggetto: str, corpo: str) -> None:
-    utente = os.environ["SMTP_USER"]
-    password = os.environ["SMTP_PASSWORD"]
-    host = os.getenv("SMTP_HOST") or "smtp.gmail.com"
-    porta = int(os.getenv("SMTP_PORT") or "465")
+    utente = os.environ["SMTP_USER"].strip()
+    # Gli spazi copiati con la password per le app (es. "abcd efgh ...") vengono tolti.
+    password = "".join(os.environ["SMTP_PASSWORD"].split())
+    host = (os.getenv("SMTP_HOST") or "smtp.gmail.com").strip()
+    porta_scelta = int(os.getenv("SMTP_PORT") or "0")
+    destinatario = os.environ["MAIL_TO"].strip()
+
+    logging.info("Mittente: ...@%s, server %s", utente.split("@")[-1], host)
 
     msg = EmailMessage()
     msg["Subject"] = oggetto
     msg["From"] = formataddr(("Legal Radar – Fonti ufficiali", utente))
-    msg["To"] = os.environ["MAIL_TO"]
+    msg["To"] = destinatario
     msg.set_content(corpo)
 
-    contesto = ssl.create_default_context()
-    if porta == 465:
-        with smtplib.SMTP_SSL(host, porta, context=contesto, timeout=60) as s:
-            s.login(utente, password)
-            s.send_message(msg)
-    else:
-        with smtplib.SMTP(host, porta, timeout=60) as s:
-            s.ehlo()
-            if s.has_extn("starttls"):
-                s.starttls(context=contesto)
+    # Se la porta non è indicata prova 465 (SSL) e, se il server chiude, 587 (STARTTLS).
+    porte = [porta_scelta] if porta_scelta else [465, 587]
+    ultimo_errore = None
+    for porta in porte:
+        fase = "connessione"
+        try:
+            contesto = ssl.create_default_context()
+            if porta == 465:
+                s = smtplib.SMTP_SSL(host, porta, context=contesto, timeout=60)
                 s.ehlo()
-            if password:
-                s.login(utente, password)
-            s.send_message(msg)
+            else:
+                s = smtplib.SMTP(host, porta, timeout=60)
+                s.ehlo()
+                if s.has_extn("starttls"):
+                    fase = "cifratura"
+                    s.starttls(context=contesto)
+                    s.ehlo()
+            with s:
+                if password:
+                    fase = "accesso"
+                    s.login(utente, password)
+                fase = "invio"
+                s.send_message(msg, from_addr=utente, to_addrs=[destinatario])
+            logging.info("Invio riuscito su %s:%s", host, porta)
+            return
+        except smtplib.SMTPAuthenticationError as e:
+            raise RuntimeError(
+                f"Gmail rifiuta l'accesso ({e.smtp_code}): controlla SMTP_USER e la password per le app"
+            ) from None
+        except Exception as e:  # noqa: BLE001
+            ultimo_errore = e
+            logging.warning("Porta %s, fase '%s': %s: %s", porta, fase, type(e).__name__, e)
+    raise RuntimeError(f"invio non riuscito su tutte le porte ({ultimo_errore})")
 
 
 def main() -> None:
